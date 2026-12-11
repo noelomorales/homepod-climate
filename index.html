@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HomePod climate</title>
+<style>
+.viz-root{color-scheme:light;--page:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;--ring:rgba(11,11,11,.10);
+ --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--s7:#6a4ce2}
+@media (prefers-color-scheme:dark){.viz-root{color-scheme:dark;--page:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--ring:rgba(255,255,255,.10);
+ --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--s7:#9887ef}}
+html,body{margin:0}
+.viz-root{background:var(--page);color:var(--ink);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh;padding:24px;box-sizing:border-box}
+.wrap{max-width:1100px;margin:0 auto}
+h1{font-size:20px;margin:0 0 2px}.sub{color:var(--ink2);margin:0 0 16px}
+.bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-bottom:12px}
+.seg{display:inline-flex;border:1px solid var(--ring);border-radius:8px;overflow:hidden;background:var(--surface)}
+.seg button{all:unset;padding:5px 12px;cursor:pointer;color:var(--ink2)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--surface)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin-left:auto}
+.legend button{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px;color:var(--ink2)}
+.legend button[aria-pressed=false]{opacity:.35}
+.legend i{width:12px;height:3px;border-radius:2px;display:inline-block}
+.card{background:var(--surface);border:1px solid var(--ring);border-radius:12px;padding:16px;margin-bottom:16px;position:relative}
+.card h2{font-size:14px;margin:0 0 8px;font-weight:600}
+svg{display:block;width:100%;height:300px;overflow:visible}
+svg text{fill:var(--ink2);font-size:12px;font-variant-numeric:tabular-nums}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--ring);border-radius:8px;padding:8px 10px;font-size:12px;box-shadow:0 4px 16px rgba(0,0,0,.15);white-space:nowrap;display:none;z-index:2}
+.tip b{display:block;margin-bottom:4px}.tip div{display:flex;gap:8px;align-items:center}
+.tip i{width:10px;height:3px;border-radius:2px}.tip span:last-child{margin-left:auto;padding-left:12px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tip div{color:var(--ink2)}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:4px 8px;border-bottom:1px solid var(--grid)}th:first-child,td:first-child{text-align:left}
+th{color:var(--ink2);font-weight:500}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:16px}
+.tile{background:var(--surface);border:1px solid var(--ring);border-radius:12px;padding:12px 14px}
+.tile small{display:block;color:var(--ink2);font-size:12px}.tile strong{display:block;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;margin:2px 0}
+</style></head>
+<body class="viz-root"><div class="wrap">
+<h1>HomePod climate</h1><p class="sub" id="sub"></p>
+<div class="bar"><div class="seg" id="ranges"></div><div class="seg" id="units"></div><div class="legend" id="legend"></div></div>
+<div class="tiles" id="tiles"></div>
+<div class="card"><h2 id="t-temp"></h2><svg id="c-temp"></svg><div class="tip"></div></div>
+<div class="card"><h2>Relative humidity (%)</h2><svg id="c-hum"></svg><div class="tip"></div></div>
+<div class="card"><h2 id="t-table"></h2><table id="table"></table></div>
+</div>
+<script>
+const D = {"ts":[],"sensors":["bedroom/bath","bedroom/bed","main_landing/homepod","main_landing/shelf","main_landing/window","lower_landing/desk","lower_landing/guest"],"temp":[[],[],[],[],[],[],[]],"hum":[[],[],[],[],[],[],[]]};
+const NAMES = D.sensors, COL = NAMES.map((_, i) => `var(--s${i + 1})`);
+const label = n => n.replace('_', ' ').replace('/', ' · ');
+const RANGES = {'6h': 6, '24h': 24, '7d': 168, '30d': 720, 'All': Infinity};
+let range = '24h', unit = 'F', hidden = new Set();
+const cv = (m, v) => v == null ? null : (m === 'temp' && unit === 'F' ? v * 9 / 5 + 32 : v);
+const fmtT = t => new Date(t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+const el = (tag, attrs, parent) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent && parent.appendChild(e); return e; };
+
+function seg(id, opts, get, set) {
+  const box = document.getElementById(id); box.innerHTML = '';
+  opts.forEach(o => { const b = document.createElement('button'); b.textContent = o; b.setAttribute('aria-pressed', o === get()); b.onclick = () => { set(o); draw(); }; box.appendChild(b); });
+}
+function ticks(lo, hi, n) {
+  const step0 = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(step0)), step = [1, 2, 5, 10].map(m => m * mag).find(s => s >= step0);
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6)); return out;
+}
+function chart(metric, idx) {
+  const svg = document.getElementById('c-' + metric), tip = svg.nextElementSibling; svg.innerHTML = '';
+  const W = svg.clientWidth, H = svg.clientHeight, m = {l: 40, r: 12, t: 8, b: 24};
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const ts = idx.map(i => D.ts[i]), shown = NAMES.map((n, k) => k).filter(k => !hidden.has(k));
+  const vals = k => idx.map(i => cv(metric, D[metric][k][i]));
+  const all = shown.flatMap(k => vals(k)).filter(v => v != null);
+  if (!all.length) { el('text', {x: W / 2, y: H / 2, 'text-anchor': 'middle'}, svg).textContent = 'No readings in this range'; return; }
+  let lo = Math.min(...all), hi = Math.max(...all); const pad = Math.max((hi - lo) * .08, .5); lo -= pad; hi += pad;
+  let t0 = ts[0], t1 = ts[ts.length - 1]; if (t0 === t1) { t0 -= 300; t1 += 300; }
+  const x = t => m.l + (t - t0) / (t1 - t0) * (W - m.l - m.r), y = v => H - m.b - (v - lo) / (hi - lo) * (H - m.t - m.b);
+  ticks(lo, hi, 5).forEach(v => { el('line', {x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: 'var(--grid)'}, svg); el('text', {x: m.l - 8, y: y(v) + 4, 'text-anchor': 'end'}, svg).textContent = v; });
+  el('line', {x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b, stroke: 'var(--axis)'}, svg);
+  const span = t1 - t0, nx = Math.max(2, Math.min(7, Math.floor(W / 150)));
+  for (let i = 0; i <= nx; i++) { const t = t0 + span * i / nx;
+    const s = new Date(t * 1000).toLocaleString([], span > 172800 ? {month: 'short', day: 'numeric'} : {hour: 'numeric', minute: '2-digit'});
+    el('text', {x: x(t), y: H - 6, 'text-anchor': i === 0 ? 'start' : i === nx ? 'end' : 'middle'}, svg).textContent = s; }
+  const gap = 1500;  // readings more than 25 min apart are not joined
+  shown.forEach(k => { const v = vals(k); let d = '', prev = null;
+    v.forEach((val, i) => { if (val == null) return; d += (prev == null || ts[i] - prev > gap ? 'M' : 'L') + x(ts[i]).toFixed(1) + ' ' + y(val).toFixed(1); prev = ts[i]; });
+    el('path', {d, fill: 'none', stroke: COL[k], 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}, svg);
+    if (ts.length <= 60) v.forEach((val, i) => val != null && el('circle', {cx: x(ts[i]), cy: y(val), r: 4, fill: COL[k], stroke: 'var(--surface)', 'stroke-width': 2}, svg)); });
+  const cross = el('line', {y1: m.t, y2: H - m.b, stroke: 'var(--axis)', visibility: 'hidden'}, svg);
+  const hit = el('rect', {x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: 'transparent'}, svg);
+  hit.onmousemove = e => { const r = svg.getBoundingClientRect(), t = t0 + (e.clientX - r.left - m.l) / (W - m.l - m.r) * (t1 - t0);
+    let j = 0; ts.forEach((v, i) => { if (Math.abs(v - t) < Math.abs(ts[j] - t)) j = i; });
+    cross.setAttribute('x1', x(ts[j])); cross.setAttribute('x2', x(ts[j])); cross.setAttribute('visibility', 'visible');
+    const rows = shown.map(k => [k, vals(k)[j]]).filter(r => r[1] != null).sort((a, b) => b[1] - a[1]);
+    tip.innerHTML = `<b>${fmtT(ts[j])}</b>` + rows.map(([k, v]) => `<div><i style="background:${COL[k]}"></i><span>${label(NAMES[k])}</span><span>${v.toFixed(1)}${metric === 'temp' ? '°' + unit : '%'}</span></div>`).join('');
+    tip.style.display = 'block'; const left = x(ts[j]) + 28; tip.style.left = (left + tip.offsetWidth > W ? left - tip.offsetWidth - 24 : left) + 'px'; tip.style.top = '48px'; };
+  hit.onmouseleave = () => { cross.setAttribute('visibility', 'hidden'); tip.style.display = 'none'; };
+}
+function table(idx) {
+  const f = v => v == null ? '–' : v.toFixed(1), rows = [];
+  ['temp', 'hum'].forEach(metric => NAMES.forEach((n, k) => { const v = idx.map(i => cv(metric, D[metric][k][i])).filter(v => v != null); if (!v.length) return;
+    const mean = v.reduce((a, b) => a + b, 0) / v.length, variance = v.reduce((a, b) => a + (b - mean) ** 2, 0) / v.length, lo = Math.min(...v), hi = Math.max(...v);
+    rows.push(`<tr><td>${label(n)}</td><td>${metric === 'temp' ? '°' + unit : '%'}</td><td>${v.length}</td><td>${f(v[v.length - 1])}</td><td>${f(lo)}</td><td>${f(hi)}</td><td>${f(hi - lo)}</td><td>${f(mean)}</td><td>${variance.toFixed(2)}</td></tr>`); }));
+  document.getElementById('table').innerHTML = '<tr><th>Sensor</th><th>Unit</th><th>Samples</th><th>Latest</th><th>Min</th><th>Max</th><th>Gap</th><th>Mean</th><th>Variance</th></tr>' + rows.join('');
+}
+function tiles(idx) {
+  const shown = NAMES.map((n, k) => k).filter(k => !hidden.has(k)), out = [], when = range === 'All' ? 'all time' : 'last ' + range;
+  const tile = (head, big, foot) => out.push(`<div class="tile"><small>${head}</small><strong>${big}</strong><small>${foot}</small></div>`);
+  ['temp', 'hum'].forEach(metric => { const u = metric === 'temp' ? '°' + unit : '%', what = metric === 'temp' ? 'temperature' : 'humidity';
+    const at = i => shown.map(k => [k, cv(metric, D[metric][k][i])]).filter(r => r[1] != null).sort((a, b) => a[1] - b[1]);
+    let now = []; for (let n = idx.length - 1; n >= 0 && !now.length; n--) now = at(idx[n]);
+    if (!now.length) return;
+    if (metric === 'temp') { const hi = now[now.length - 1], lo = now[0];
+      tile('Warmest now', hi[1].toFixed(1) + u, label(NAMES[hi[0]])); tile('Coolest now', lo[1].toFixed(1) + u, label(NAMES[lo[0]])); }
+    let g = null; idx.forEach(i => { const r = at(i); if (r.length > 1 && (!g || r[r.length - 1][1] - r[0][1] > g.d)) g = {d: r[r.length - 1][1] - r[0][1], hi: r[r.length - 1][0], lo: r[0][0], t: D.ts[i]}; });
+    if (g) tile(`Widest ${what} gap between sensors, ${when}`, g.d.toFixed(1) + u, `${label(NAMES[g.hi])} over ${label(NAMES[g.lo])}, ${fmtT(g.t)}`);
+    let w = null; shown.forEach(k => { const v = idx.map(i => cv(metric, D[metric][k][i])).filter(v => v != null); if (!v.length) return;
+      const lo = Math.min(...v), hi = Math.max(...v); if (!w || hi - lo > w.d) w = {d: hi - lo, k, lo, hi}; });
+    if (w) tile(`Biggest ${what} swing in one sensor, ${when}`, w.d.toFixed(1) + u, `${label(NAMES[w.k])}, ${w.lo.toFixed(1)} to ${w.hi.toFixed(1)}${u}`); });
+  document.getElementById('tiles').innerHTML = out.join('');
+}
+function draw() {
+  seg('ranges', Object.keys(RANGES), () => range, v => range = v); seg('units', ['F', 'C'], () => unit, v => unit = v);
+  const lg = document.getElementById('legend'); lg.innerHTML = '';
+  NAMES.forEach((n, k) => { const b = document.createElement('button'); b.innerHTML = `<i style="background:${COL[k]}"></i>${label(n)}`; b.setAttribute('aria-pressed', !hidden.has(k));
+    b.onclick = () => { hidden.has(k) ? hidden.delete(k) : hidden.add(k); draw(); }; lg.appendChild(b); });
+  const last = D.ts[D.ts.length - 1], since = last - RANGES[range] * 3600, idx = D.ts.map((t, i) => i).filter(i => D.ts[i] >= since);
+  document.getElementById('sub').textContent = `${D.ts.length} samples, ${fmtT(D.ts[0])} to ${fmtT(last)}. Lines break where nothing was logged.`;
+  document.getElementById('t-temp').textContent = `Temperature (°${unit})`;
+  document.getElementById('t-table').textContent = `Summary, ${range === 'All' ? 'all time' : 'last ' + range}`;
+  tiles(idx); chart('temp', idx); chart('hum', idx); table(idx);
+}
+draw(); addEventListener('resize', draw);
+</script></body></html>
